@@ -39,30 +39,49 @@ jobs:
       matrix: ${{ fromJSON(needs.versions.outputs.matrix) }}
     env:
       RUNTIME: ${{ matrix.runtime }}
-      SDK: ${{ matrix.sdk }}
       PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/master' }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Собрать и проверить оба варианта
+      - uses: docker/setup-buildx-action@v4
+      - name: Время сборки
+        id: build_time
+        run: echo "created=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
+      - name: Собрать base
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: base
+          tags: runtime:base
+          pull: true
+          load: true
+          build-args: &build-args |
+            RUNTIME_VERSION=${{ matrix.runtime }}
+            SDK_VERSION=${{ matrix.sdk }}
+          labels: &labels |
+            org.opencontainers.image.title=${{ github.repository }}
+            org.opencontainers.image.description=${{ github.event.repository.description }}
+            org.opencontainers.image.url=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ matrix.runtime }}
+            org.opencontainers.image.created=${{ steps.build_time.outputs.created }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=${{ github.event.repository.license.spdx_id }}
+      - name: Собрать chrome-deps
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: chrome-deps
+          tags: runtime:chrome-deps
+          pull: true
+          load: true
+          build-args: *build-args
+          labels: *labels
+      - name: Проверить оба варианта
         shell: bash
-        env:
-          DESCRIPTION: ${{ github.event.repository.description }}
-          LICENSE: ${{ github.event.repository.license.spdx_id }}
         run: |
-          created=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
           for target in base chrome-deps; do
-            docker build --pull --target "$target" -t "runtime:$target" \
-              --build-arg "RUNTIME_VERSION=$RUNTIME" --build-arg "SDK_VERSION=$SDK" \
-              --label "org.opencontainers.image.title=$GITHUB_REPOSITORY" \
-              --label "org.opencontainers.image.description=$DESCRIPTION" \
-              --label "org.opencontainers.image.url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-              --label "org.opencontainers.image.version=$RUNTIME" \
-              --label "org.opencontainers.image.created=$created" \
-              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-              --label "org.opencontainers.image.licenses=$LICENSE" .
             docker run --rm "runtime:$target" dotnet --list-runtimes | tee "$RUNNER_TEMP/runtimes.txt"
             grep -F "Microsoft.NETCore.App $RUNTIME [" "$RUNNER_TEMP/runtimes.txt"
             grep -F "Microsoft.AspNetCore.App $RUNTIME [" "$RUNNER_TEMP/runtimes.txt"
